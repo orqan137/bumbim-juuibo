@@ -25,42 +25,72 @@ def venue(p):
     return "기타"
 
 
+TIME = re.compile(
+    r"(?<!\d)(?P<marker>오전|오후)?\s*(?P<hour>\d{1,2})\s*"
+    r"(?:"
+    r":(?P<minutes>\d{2})(?::(?P<seconds>\d{2}))?\s*(?P<period>AM|PM)?"
+    r"|시(?:\s*(?P<bun>\d{1,2})\s*분)?"
+    r"|(?P<suffix>AM|PM)"
+    r")",
+    re.I,
+)
+DATE = re.compile(r"(?<!\d)(?:\d{4}[년.]\s*)?(\d{1,2})\s*[월.]\s*(\d{1,2})일?\.?")
+
+
 def hour_of(chunk):
-    m = re.search(r"(오전|오후)?\s*(\d{1,2})\s*(?::(\d{2}))?\s*(시|PM|pm|AM|am|:)", chunk)
-    if not m:
-        m = re.search(r"(오전|오후)?\s*(\d{1,2}):(\d{2})()", chunk)
-    if not m:
-        return None
-    h = int(m.group(2)); mm = int(m.group(3) or 0)
-    if m.group(4) == "시":
-        bun = re.match(r"\s*(\d{1,2})\s*분", chunk[m.end():])
-        if bun: mm = int(bun.group(1))
-    pm = (m.group(1) == "오후") or (m.group(4) or "").lower() == "pm"
-    if pm and h < 12: h += 12
-    if not m.group(1) and not (m.group(4) or "").lower() in ("pm", "am") and h < 9: h += 12  # '6시' 같은 표기는 저녁 공연
-    if h > 23: return None
+    m = TIME.search(chunk)
+    if m:
+        h = int(m["hour"])
+        mm = int(m["minutes"] or m["bun"] or 0)
+        if h > 23 or mm >= 60 or int(m["seconds"] or 0) >= 60:
+            return None
+        marker = m["marker"]
+        period = (m["period"] or m["suffix"] or "").lower()
+        if not marker and not period and not m["minutes"] and 0 < h < 9:
+            h += 12  # '6시' 같은 표기는 저녁 공연
+    else:
+        # Some listings end immediately after the AM/PM marker and hour.
+        bare = re.search(r"(오전|오후)\s*(\d{1,2})\s*$", chunk)
+        if not bare:
+            return None
+        marker, h, mm, period = bare[1], int(bare[2]), 0, ""
+    if marker or period:
+        if not 1 <= h <= 12:
+            return None
+        h = h % 12 + (12 if marker == "오후" or period == "pm" else 0)
     return f"{h:02d}:{mm:02d}"
 
 
 def start_times(tm, days):
     """공연 시간 안내 문장에서 날짜별 시작 시각 추출. 못 찾으면 None."""
     tm = (tm or "").replace("（", "(").replace("）", ")")
-    chunks = re.split(r"/|\n|(?=\d{4}년)|(?=\d{1,2}월\s*\d{1,2}일)|(?=\d{4}\.\d{1,2}\.\d{1,2})|(?=\b\d{1,2}\.\d{1,2}\s*\()", tm)
+    # A date range preceding a weekday schedule is a header, not a show time.
+    label = r"(?:\s*\([^)]+\))?"
+    tm = re.sub(DATE.pattern + label + r"\s*~\s*" + DATE.pattern + label, " ", tm)
+    chunks = re.split(r"/|\n", DATE.sub(r"\n\g<0>", tm))
     by_date, by_wd, any_t = {}, {}, None
+    span = {(d.month, d.day) for d in days}
     for c in chunks:
-        t = hour_of(re.sub(r"\d{4}[년.]\s*|\d{1,2}\s*[월.]\s*\d{1,2}\s*일?\.?", " ", c))
+        md = DATE.match(c)
+        body = c[md.end():] if md else c
+        t = hour_of(body)
         if not t: continue
-        any_t = any_t or t
-        md = re.search(r"(\d{1,2})\s*[월.]\s*(\d{1,2})", c)
         if md:
-            by_date[(int(md.group(1)), int(md.group(2)))] = t
-        for w in re.findall(r"[(\s]?([월화수목금토일])(?:요일)?[)\s,]", " " + c + " "):
-            by_wd.setdefault(WD.index(w), t)
-        for w in re.findall(r"\b(MON|TUE|WED|THU|FRI|SAT|SUN)\b", c.upper()):
+            key = tuple(map(int, md.groups()))
+            if key in span:
+                by_date[key] = t
+                continue  # A dated show is not a recurring weekly rule.
+        else:
+            any_t = any_t or t
+        for group in re.findall(r"(?<!\w)([월화수목금토일]+)(?:요일)?(?=[)\s,]|$)", body):
+            for w in group:
+                by_wd.setdefault(WD.index(w), t)
+        for w in re.findall(r"\b(MON|TUE|WED|THU|FRI|SAT|SUN)\b", body.upper()):
             by_wd.setdefault(WD_EN[w], t)
+    fallback = any_t if not by_wd else None
     out = {}
     for d in days:
-        out[d.isoformat()] = by_date.get((d.month, d.day)) or by_wd.get(d.weekday()) or (any_t if len(by_date) <= 1 and not by_wd else None)
+        out[d.isoformat()] = by_date.get((d.month, d.day)) or by_wd.get(d.weekday()) or fallback
     return out, bool(by_date)
 
 

@@ -263,22 +263,28 @@ const pct = (a,b) => b ? Math.round(a/b*1000)/10 : 0;
 const events = d => D.events[d] || [];
 const bigs = d => events(d).filter(e => e.big);
 const controls = d => D.controls.filter(c => c.date === d);
-function bigStart(d){ const s = bigs(d).map(e => e.start).filter(Boolean).sort(); return s.length ? parseInt(s[0]) : null; }
+function startMinute(e){
+  if (!e.start) return 18 * 60;
+  const [h, m] = e.start.split(":").map(Number);
+  return h * 60 + m;
+}
 const short = t => t.replace(/^\[[^\]]*\]\s*/, "").replace(/\s+/g, " ").trim();
 
 // rule-based grade (same rules as the plan document)
-function grade(d, h){
+function grade(d, h, minute = 0){
   const wk = [0,6].includes(wdOf(d));
   const ctl = controls(d);
   if (ctl.length) return {g:"bad", why:[`공원 주변 도로 통제: ${ctl[0].title}`], tip:"대중교통을 이용하고 통제 시간을 확인하세요"};
-  const b = bigs(d);
+  const now = h * 60 + minute;
+  const b = bigs(d).sort((a,b) => startMinute(a) - startMinute(b));
   if (b.length){
-    const s = bigStart(d) ?? 18, known = bigStart(d) !== null;
-    const name = `${b[0].venue} ${short(b[0].title)}${b[0].start ? ", " + b[0].start + " 시작" : ""}`;
+    const event = b.find(e => startMinute(e) > now) ?? b[b.length - 1];
+    const s = startMinute(event), known = !!event.start;
+    const name = `${event.venue} ${short(event.title)}${event.start ? ", " + event.start + " 시작" : ""}`;
     const st = wk ? D.hours.weekend_big[h] : null;
     const rec = st && st.n >= 10 ? `과거 대형 공연 주말 ${h}시 기록 ${st.n}건 중 만차 ${pct(st["만차"], st.n)}%` : "";
-    if (h >= s - 6 && h < s) return {g:"bad", why:[name, `관객이 차를 대는 시간대(시작 6시간 전부터)${known ? "" : ", 시작 시각을 몰라 18시로 가정"}`, rec].filter(Boolean), tip:"지하철 5호선, 9호선 올림픽공원역을 이용하세요"};
-    if (h >= s) return {g:"ok", why:[name, "관객 입장이 끝난 시간대", wk ? `대형 공연 주말 18~21시 원활 기록 비율 ${D.hours.bands.weekend_big["18-21"].ok_pct}%` : ""].filter(Boolean), tip:"공연이 끝나는 시각 전후에는 나가는 차가 몰려요"};
+    if (now >= s - 6 * 60 && now < s) return {g:"bad", why:[name, `관객이 차를 대는 시간대(시작 6시간 전부터)${known ? "" : ", 시작 시각을 몰라 18시로 가정"}`, rec].filter(Boolean), tip:"지하철 5호선, 9호선 올림픽공원역을 이용하세요"};
+    if (now >= s) return {g:"ok", why:[name, "관객 입장이 끝난 시간대", wk ? `대형 공연 주말 18~21시 원활 기록 비율 ${D.hours.bands.weekend_big["18-21"].ok_pct}%` : ""].filter(Boolean), tip:"공연이 끝나는 시각 전후에는 나가는 차가 몰려요"};
     return {g:"mid", why:[name, "관객이 오기 전 시간대", wk ? `대형 공연 주말 09~11시 원활 기록 비율 ${D.hours.bands.weekend_big["09-11"].ok_pct}%` : ""].filter(Boolean), tip:"일찍 다녀오는 게 좋아요"};
   }
   if (!wk){
@@ -311,7 +317,7 @@ const tipBox = t => t ? `<div class="tip">${SUBWAY}<span>${esc(t)}</span></div>`
 async function renderNow(){
   const k = kstNow();
   evList(k.iso, $("nowEvs"));
-  const r = grade(k.iso, k.h);
+  const r = grade(k.iso, k.h, k.m);
   let live = null;
   try { const res = await fetch(PARK_API, {cache:"no-store"}); live = (await res.json())[0].parking_sum; } catch(e){}
   const last = D.parking[D.parking.length-1];
