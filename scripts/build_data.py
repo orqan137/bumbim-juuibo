@@ -135,6 +135,11 @@ def build_parking():
 def main():
     data = {
         "built": (T.datetime.now(T.timezone.utc) + T.timedelta(hours=9)).strftime("%Y-%m-%d %H:%M"),
+        "eventMonths": sorted(
+            f"{name[1:5]}-{name[5:7]}"
+            for name in os.listdir(os.path.join(D, "events"))
+            if re.fullmatch(r"m\d{6}\.json", name)
+        ),
         "events": build_events(),
         "parking": build_parking(),
         "hours": json.load(open(os.path.join(D, "hour_stats.json"), encoding="utf-8")),
