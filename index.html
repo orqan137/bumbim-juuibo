@@ -127,6 +127,36 @@ select{appearance:none;-webkit-appearance:none;font:inherit;font-size:15px;font-
 .rows .l div{font-size:13px;color:var(--ink3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pill{flex:none;font-size:13px;font-weight:700;padding:6px 10px;border-radius:10px}
 .p-ok{background:var(--ok-soft);color:var(--ok)} .p-mid{background:var(--mid-soft);color:var(--mid)} .p-bad{background:var(--bad-soft);color:var(--bad)} .p-na{background:var(--fill);color:var(--ink3)}
+#course .form{display:grid;grid-template-columns:1fr 1.2fr 1fr;gap:8px}
+#course .selw{min-width:0}
+#course select{width:100%;padding:12px 26px 12px 11px}
+#course .selw::after{right:11px}
+@media(max-width:370px){#course select{font-size:13px;padding-left:6px;padding-right:20px}#course .selw::after{right:8px}}
+.course-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.course-tools input,.course-tools button{font:inherit;font-size:14px;font-weight:600;border:0;border-radius:12px;padding:10px;background:var(--fill);color:var(--ink)}
+.course-tools input{flex:1;min-width:0}
+.course-tools button{color:#1859b9;background:var(--blue-soft);margin-left:auto}
+.course-tools button:disabled{color:var(--ink3);background:var(--fill);cursor:default}
+#kCompare{padding:0;background:none;border-top:1px solid var(--line);border-radius:0}
+#kCompare summary{display:flex;justify-content:space-between;align-items:center;gap:4px}
+#kCompare summary::after{flex:none}
+#kCompare summary b{color:#1859b9}
+.course-grid{display:grid;grid-template-columns:32px 1fr 42px;align-items:center;font-size:13px;font-variant-numeric:tabular-nums}
+.course-grid label{display:grid;place-items:center;height:100%;cursor:pointer}
+.course-grid input{width:17px;height:17px;accent-color:var(--blue)}
+.course-grid button,.course-dates{grid-column:2/-1;display:grid;grid-template-columns:54px repeat(6,minmax(0,1fr)) 42px;align-items:center;text-align:center;padding:0}
+.course-dates{font-size:11px;letter-spacing:-.04em;color:var(--ink2);padding-bottom:6px}
+.course-dates span:last-child{color:var(--bad)}
+.course-dates em{font-style:normal}
+.course-grid button{min-height:40px;border-radius:10px;color:var(--ink2)}
+.course-grid button:hover{background:var(--fill)}
+.course-grid button[aria-pressed=true]{background:var(--ink);color:#fff}
+.course-grid button.best{background:var(--blue-soft);color:#1859b9}
+.course-grid button:disabled{opacity:.48;cursor:default}
+.course-grid i{display:block;width:10px;height:10px;justify-self:center;border-radius:50%;background:currentColor}
+.course-grid .c-bad{border-radius:2px;transform:rotate(45deg)}
+.course-grid .c-na{background:none;border:1px dashed currentColor}
+@media(max-width:370px){#kCompare summary{font-size:12px}.course-grid{grid-template-columns:26px 1fr 34px}.course-grid button,.course-dates{grid-template-columns:43px repeat(6,minmax(0,1fr)) 34px}.course-dates{font-size:10px;align-items:end}.course-dates em{display:block}}
 
 /* charts */
 .chart{margin-top:16px}
@@ -202,7 +232,20 @@ footer{padding:28px 0 0;color:var(--ink3);font-size:12px;line-height:1.6}
   <div class="form">
     <div class="selw"><select id="kWd" aria-label="요일"><option value="1">월요일</option><option value="2">화요일</option><option value="3">수요일</option><option value="4">목요일</option><option value="5">금요일</option><option value="6" selected>토요일</option><option value="0">일요일</option></select></div>
     <div class="selw"><select id="kHour" aria-label="시작 시각"></select></div>
+    <div class="selw"><select id="kRange" aria-label="Time range">
+      <option value="1">±1h</option><option value="2" selected>±2h</option>
+      <option value="3">±3h</option><option value="15">06–21h</option>
+    </select></div>
   </div>
+  <div class="course-tools">
+    <input id="kFirst" type="date" required max="9999-11-26" aria-label="First class date (KST)">
+    <button type="button" id="kSave" aria-label="Export six one-hour classes (KST)">↓ .ics</button>
+  </div>
+  <details id="kCompare" open>
+    <summary><span id="kScore" aria-live="polite"></span></summary>
+    <div id="kSlots" class="course-grid"></div>
+    <div class="legend" id="kLegend"></div>
+  </details>
   <ul class="rows" id="kRows"></ul>
 </section>
 
@@ -410,14 +453,102 @@ function renderCal(){
 }
 
 // 4. course
+function firstClass(now, weekday, hour) {
+  const ahead = (weekday - wdOf(now.iso) + 7) % 7;
+  const passed = now.h * 60 + now.m > hour * 60;
+  return addDays(now.iso, ahead === 0 && passed ? 7 : ahead);
+}
+
+function courseSeries(first, current, radius, excluded, now) {
+  const dates = Array.from({length:6}, (_, i) => addDays(first, 7 * i));
+  const slots = [];
+  for (let hour = Math.max(6, current - radius); hour <= Math.min(21, current + radius); hour++){
+    const grades = dates.map(d => {
+      const a = grade(d, hour - 1), b = grade(d, hour);
+      return RANK[a.g] >= RANK[b.g] ? a.g : b.g;
+    });
+    const past = first === now.iso && hour * 60 < now.h * 60 + now.m;
+    const count = grades.filter(g => g === "bad").length;
+    slots.push({hour, grades, count, past, enabled: !past && !excluded.has(hour)});
+  }
+  const selected = slots.find(s => s.hour === current);
+  const missing = selected.grades.filter(g => g === "na").length;
+  // All slots cover the same six dates. Avoid ranking partial calendars.
+  const best = missing ? null : slots.filter(s => s.enabled).sort((a,b) =>
+    a.count - b.count || Math.abs(a.hour-current) - Math.abs(b.hour-current) || a.hour - b.hour
+  )[0];
+  return {dates, slots, selected, missing, best};
+}
+
+function courseCalendar(dates, hour, timestamp) {
+  const utc = date => date.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Olympic Park//Course//EN"];
+  for (const date of dates){
+    const start = new Date(date + "T" + pad(hour) + ":00:00+09:00");
+    lines.push("BEGIN:VEVENT", "UID:" + date + "-" + hour + "@bumbim-juuibo.local",
+      "DTSTAMP:" + utc(timestamp), "DTSTART:" + utc(start),
+      "DTEND:" + utc(new Date(start.getTime() + 3600000)),
+      "SUMMARY:Olympic Park", "END:VEVENT");
+  }
+  return [...lines,"END:VCALENDAR",""].join("\r\n");
+}
+
+const excludedHours = Array.from({length:7}, () => new Set());
+function renderComparison({dates, slots, selected, missing, best}) {
+  const time = s => pad(s.hour) + ":00";
+  const score = s => time(s) + " (" + s.count + "/6)";
+  const better = best && best !== selected;
+  $("kScore").innerHTML = missing ? G.na.t + " · " + missing + "/6" :
+    G.bad.t + " · " + score(selected) + (better ? " → <b>" + score(best) + "</b>" : "");
+  const labels = dates.map((d,i) => {
+    const month = +d.slice(5,7), day = +d.slice(8);
+    const prefix = i && dates[i-1].slice(5,7) === d.slice(5,7) ? "" : "<em>" + month + "/</em>";
+    return '<span title="' + fmtDate(d) + '">' + prefix + day + '</span>';
+  }).join("");
+  const header = '<div class="course-dates"><span>KST</span>' + labels + '<span>◆</span></div>';
+  $("kSlots").innerHTML = header + slots.map(s => {
+    const cells = s.grades.map((g,i) => {
+      const label = fmtDate(dates[i]) + " " + G[g].t;
+      return '<i class="c-' + g + '" title="' + label + '" aria-label="' + label + '" role="img"></i>';
+    }).join("");
+    const mark = better && s === best;
+    return '<label><input type="checkbox" data-hour="' + s.hour + '" aria-label="Include ' + time(s) + '"'
+      + (s.enabled ? " checked" : "") + (s.past || s === selected ? " disabled" : "") + '></label>'
+      + '<button type="button" data-hour="' + s.hour + '" aria-pressed="' + (s === selected)
+      + '" class="' + (mark ? "best" : "") + '"' + (s.enabled ? "" : " disabled") + '>'
+      + '<b>' + time(s) + '</b>' + cells + '<b>' + (missing ? "–" : s.count + "/6") + '</b></button>';
+  }).join("");
+  $("kLegend").innerHTML = ["ok", "mid", "bad", ...(missing ? ["na"] : [])].map(g =>
+    '<span><i class="sw" style="background:' + G[g].col + '"></i>' + G[g].t + '</span>'
+  ).join("");
+  $("kSave").disabled = !!missing;
+  $("kSave").textContent = "↓ " + time(selected) + " .ics";
+  $("kSave").onclick = () => {
+    const blob = new Blob([courseCalendar(dates, selected.hour, new Date())], {type:"text/calendar;charset=utf-8"});
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "olympic-park-" + dates[0] + "-" + selected.hour + ".ics";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 3000);
+  };
+}
+
 function renderCourse(){
-  const wd = +$("kWd").value, h = +$("kHour").value, today = kstNow().iso;
-  let d = today; while (wdOf(d) !== wd) d = addDays(d, 1);
+  const wd = +$("kWd").value, h = +$("kHour").value, now = kstNow();
+  const first = $("kFirst"), earliest = firstClass(now, wd, h);
+  first.min = now.iso;
+  if (!first.validity.valid || first.value < earliest || wdOf(first.value) !== wd) first.value = earliest;
+  const excluded = excludedHours[wd];
+  excluded.delete(h);
+  const series = courseSeries(first.value, h, +$("kRange").value, excluded, now);
+  renderComparison(series);
   const rows = [];
-  for (let i = 0; i < 6; i++, d = addDays(d, 7)){
-    const a = grade(d, h - 1), b = grade(d, h), g = RANK[a.g] >= RANK[b.g] ? a : b;
-    const ev = g.g === "na" ? "-" : bigs(d).map(e => `${e.start || ""} ${e.venue}`.trim()).concat(controls(d).map(() => "도로 통제")).join(", ") || "대형 공연 없음";
-    rows.push(`<li><div class="l"><b>${fmtDate(d).replace(/요일$/,"")}</b><div>${esc(ev)}${g.g === "bad" ? ", 지하철 권장" : ""}</div></div><span class="pill p-${g.g}">${G[g.g].t}</span></li>`);
+  for (const [i, d] of series.dates.entries()){
+    const g = series.selected.grades[i];
+    const ev = g === "na" ? "-" : bigs(d).map(e => `${e.start || ""} ${e.venue}`.trim()).concat(controls(d).map(() => "도로 통제")).join(", ") || "대형 공연 없음";
+    rows.push(`<li><div class="l"><b>${fmtDate(d).replace(/요일$/,"")}</b><div>${esc(ev)}${g === "bad" ? ", 지하철 권장" : ""}</div></div><span class="pill p-${g}">${G[g].t}</span></li>`);
   }
   $("kRows").innerHTML = rows.join("");
 }
@@ -477,7 +608,25 @@ pHour = Number.isInteger(requestedHour) && requestedHour >= 6 && requestedHour <
 $("kHour").innerHTML = Array.from({length:16}, (_, i) => i + 6).map(h => `<option value="${h}">${h}시 시작</option>`).join(""); $("kHour").value = 17;
 $("pDays").onclick = e => { const t = e.target.closest("[data-d]"); if (t){ pDate = t.dataset.d; renderPlan(); } };
 $("pBars").onclick = e => { const t = e.target.closest("[data-h]"); if (t){ pHour = +t.dataset.h; renderPlan(); } };
-$("kWd").onchange = $("kHour").onchange = renderCourse;
+$("kWd").onchange = $("kHour").onchange = $("kRange").onchange = renderCourse;
+$("kFirst").onchange = () => {
+  if ($("kFirst").value && $("kFirst").validity.valid) $("kWd").value = wdOf($("kFirst").value);
+  renderCourse();
+};
+$("kSlots").onchange = e => {
+  const hour = e.target.dataset.hour, excluded = excludedHours[+$("kWd").value];
+  if (e.target.checked) excluded.delete(+hour);
+  else excluded.add(+hour);
+  renderCourse();
+  $("kSlots").querySelector('input[data-hour="' + hour + '"]').focus({preventScroll:true});
+};
+$("kSlots").onclick = e => {
+  const button = e.target.closest("button[data-hour]");
+  if (!button || button.disabled) return;
+  $("kHour").value = button.dataset.hour;
+  renderCourse();
+  $("kSlots").querySelector('button[aria-pressed="true"]').focus({preventScroll:true});
+};
 calYM = [+pDate.slice(0,4), +pDate.slice(5,7)]; calSel = pDate;
 $("cPrev").onclick = () => { calYM = calYM[1] === 1 ? [calYM[0]-1, 12] : [calYM[0], calYM[1]-1]; renderCal(); };
 $("cNext").onclick = () => { calYM = calYM[1] === 12 ? [calYM[0]+1, 1] : [calYM[0], calYM[1]+1]; renderCal(); };
